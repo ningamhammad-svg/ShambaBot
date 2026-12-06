@@ -1,7 +1,7 @@
 import os
 import json
 import logging
-
+from google.genai import types
 from pathlib import Path
 from google import genai
 from dotenv import load_dotenv
@@ -246,3 +246,97 @@ def clear_farmer_memory(phone):
         return True
 
     return False
+
+# =====================================
+# SHAMBABOT VISION
+# =====================================
+
+def ask_shambabot_with_image(phone, message, image_bytes, mime_type):
+
+    if not client:
+        return "Samahani, huduma ya AI haipatikani kwa sasa."
+
+    try:
+
+        memory = load_memory()
+
+        if phone not in memory:
+            memory[phone] = []
+
+        history = memory[phone]
+
+        conversation = ""
+
+        for item in history[-12:]:
+            conversation += (
+                f"{item['role']}: {item['content']}\n"
+            )
+
+        prompt = f"""
+{AGRICULTURE_SYSTEM}
+
+WEWE NI SHAMBABOT, AFISA UGANI WA KILIMO WA KIDIJITALI.
+
+MKULIMA AMETUMA PICHA YA ZAO LAKE.
+
+MAELEKEZO:
+
+1. Chunguza picha kwa makini.
+2. Eleza hali ya mmea inayoonekana.
+3. Tambua dalili zinazoweza kuashiria ugonjwa.
+4. Eleza sababu zinazowezekana.
+5. Toa ushauri wa hatua za awali.
+6. Usibuni majibu kama huna uhakika.
+7. Usipendekeze dawa bila ushahidi wa kutosha.
+8. Uliza maswali ya ziada inapohitajika.
+
+HISTORIA YA MAZUNGUMZO:
+
+{conversation}
+
+UJUMBE WA MKULIMA:
+
+{message if message else "Tafadhali chunguza picha hii."}
+
+Jibu kwa Kiswahili rahisi na fasaha.
+"""
+
+        image_part = types.Part.from_bytes(
+            data=image_bytes,
+            mime_type=mime_type
+        )
+
+        response = client.models.generate_content(
+            model=MODEL,
+            contents=[prompt, image_part]
+        )
+
+        answer = (response.text or "").strip()
+
+        if not answer:
+            return "Samahani, sijaweza kuchambua picha. Jaribu tena."
+
+        history.append({
+            "role": "Mkulima",
+            "content": message or "[Picha ya zao]"
+        })
+
+        history.append({
+            "role": "ShambaBot",
+            "content": answer
+        })
+
+        memory[phone] = history[-24:]
+
+        save_memory(memory)
+
+        return answer
+
+    except Exception:
+
+        logger.exception("SHAMBABOT VISION ERROR")
+
+        return (
+            "Samahani mkulima, nimepata changamoto "
+            "wakati wa kuchambua picha yako. Jaribu tena."
+        )
