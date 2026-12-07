@@ -53,3 +53,23 @@ Syntax check:
 ```bash
 python -m py_compile app.py engine.py farmer_engine.py agriculture.py
 ```
+
+
+## TMA Weather Intelligence (incremental module)
+
+- Added `weather_engine.py`; existing WhatsApp and registration files are not rewritten.
+- Weather questions in `engine.py` now request public TMA bulletin information and pass the source excerpt to Gemini.
+- Supported query intent: 5-day (default), 10-day, 24-hour, monthly, seasonal, and agricultural weather page. Public TMA site layouts may change; unavailable data is reported as unavailable, never invented.
+- The public pages checked do not expose a documented public JSON API. For commercial/automated production use, confirm data access and redistribution terms with TMA and configure an approved feed if provided.
+
+Optional `.env` settings:
+
+```env
+TMA_HOME_URL=https://www.meteo.go.tz/
+TMA_10DAY_URL=https://meteo.go.tz/index.php/ten_days_forecasts
+TMA_AGROMET_URL=https://www.meteo.go.tz/services/agromet-services
+TMA_TIMEOUT_SECONDS=12
+TMA_CACHE_SECONDS=1800
+```
+
+`requests` is already listed in `requirements.txt`; no new dependency is required.
