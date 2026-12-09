@@ -298,9 +298,13 @@ def create_tma_weather_context(
         loc_context
     )
 
-    logger.info(
-        "TMA Agent searching for: %s",
-        location
+    weather_result = get_weather_for_location(
+        location=location,
+        query=message
+    )
+
+    return format_weather_context(
+        weather_result
     )
 
     try:
