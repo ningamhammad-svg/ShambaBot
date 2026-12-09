@@ -5,3 +5,4 @@ requests>=2.31
 gunicorn>=21.2
 requests
 beautifulsoup4
+pypdf
