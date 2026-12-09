@@ -57,14 +57,14 @@ TMA_SOURCES = [
 TIMEOUT = int(os.getenv("TMA_TIMEOUT_SECONDS", "30"))
 CACHE_SECONDS = int(os.getenv("TMA_CACHE_SECONDS", "600"))
 
-MAX_PDF_FILES = 20
+MAX_PDF_FILES = int(os.getenv("TMA_MAX_PDF_FILES", "40"))
 MAX_PDF_SIZE = 15 * 1024 * 1024
 MAX_PDF_PAGES = 40
 
 MAX_DOCUMENTS = 6
 MAX_DOCUMENT_TEXT = 10000
 
-AGROMET_PAGES = 6
+AGROMET_PAGES = int(os.getenv("TMA_AGROMET_PAGES", "8"))
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -848,138 +848,82 @@ def score_document(
 # =====================================================
 
 def search_tma(location="", query=""):
+    """Search TMA pages, read candidate PDFs, then rank using PDF CONTENT.
 
-    documents, pdf_links, errors = (
-        collect_tma_documents()
-    )
-
+    Important: PDF links are not discarded based only on their filename. This
+    avoids missing bulletins whose link labels are generic or uninformative.
+    """
+    pages, pdf_links, errors = collect_tma_documents()
     category = classify_query(query)
 
-    # Panga PDF zinazoweza kuwa muhimu kabla ya kuzipakua.
+    # For bulletin requests, agromet PDFs are examined first. For other
+    # requests, the requested forecast category is examined first.
+    def link_priority(pdf):
+        st = pdf.get("source_type", "")
+        if category == "agromet":
+            return (0 if st == "agromet" else 1, pdf.get("priority", 99), pdf.get("name", "").casefold())
+        return (0 if st == category else 1, pdf.get("priority", 99), pdf.get("name", "").casefold())
 
-    ranked_links = []
+    ordered_links = sorted(pdf_links, key=link_priority)
+    unique_links = []
+    seen_urls = set()
+    for item in ordered_links:
+        url = item.get("url")
+        if url and url not in seen_urls:
+            seen_urls.add(url)
+            unique_links.append(item)
 
-    for pdf in pdf_links:
-
-        score = score_document(
-            {
-                "name": pdf["name"],
-                "text": "",
-                "source_type": pdf["source_type"]
-            },
-            query,
-            location,
-            category
-        )
-
-        ranked_links.append((
-            score,
-            pdf
-        ))
-
-    ranked_links.sort(
-        key=lambda item: item[0],
-        reverse=True
-    )
-
-    # Soma PDF zilizochaguliwa.
-
-    seen = set()
-
-    pdf_count = 0
-
-    for link_score, pdf in ranked_links:
-
-        pdf_url = pdf["url"]
-
-        if pdf_url in seen:
-            continue
-
-        seen.add(pdf_url)
-
-        if pdf_count >= MAX_PDF_FILES:
-            break
-
-        pdf_count += 1
-
-        result = read_pdf(
-            pdf_url,
-            pdf["name"]
-        )
-
+    # Read PDFs before scoring final documents. Ranking link labels alone is
+    # unreliable because TMA sometimes uses generic filenames/link captions.
+    pdf_documents = []
+    attempted = 0
+    for pdf in unique_links[:MAX_PDF_FILES]:
+        attempted += 1
+        result = read_pdf(pdf["url"], pdf.get("name") or "TMA PDF")
         if result.get("success"):
-
-            documents.append({
-                "name": pdf["name"],
-                "url": pdf_url,
-                "text": result["text"],
+            pdf_documents.append({
+                "name": pdf.get("name") or result.get("title") or "TMA PDF",
+                "url": result.get("url", pdf["url"]),
+                "text": result.get("text", ""),
                 "type": "PDF",
-                "source_type": pdf["source_type"],
-                "priority": pdf["priority"],
+                "source_type": pdf.get("source_type", "unknown"),
+                "priority": pdf.get("priority", 99),
                 "pages_read": result.get("pages_read")
             })
-
         else:
+            errors.append((pdf.get("name") or pdf["url"]) + ": " + result.get("error", "PDF haikusomeka"))
 
-            errors.append(
-                pdf["name"]
-                + ": "
-                + result.get("error", "PDF haikusomeka")
-            )
+    all_documents = pdf_documents + pages
+    ranked = []
+    for document in all_documents:
+        score = score_document(document, query, location, category)
+        # Prefer an actual bulletin PDF over its archive/listing HTML page.
+        if document.get("type") == "PDF":
+            score += 25
+        if category == "agromet" and document.get("type") == "PDF" and document.get("source_type") == "agromet":
+            score += 50
+        ranked.append((score, document))
 
-    # Panga nyaraka zote kwa umuhimu.
-
-    ranked_documents = []
-
-    for document in documents:
-
-        score = score_document(
-            document,
-            query,
-            location,
-            category
-        )
-
-        ranked_documents.append((
-            score,
-            document
-        ))
-
-    ranked_documents.sort(
-        key=lambda item: item[0],
-        reverse=True
-    )
-
-    # Hifadhi nyaraka zenye ushahidi wa kutosha.
+    ranked.sort(key=lambda item: (item[0], item[1].get("type") == "PDF"), reverse=True)
 
     selected = []
-
-    for score, document in ranked_documents:
-
+    for score, document in ranked:
         if score <= 0:
             continue
-
-        selected.append({
-            **document,
-            "relevance_score": score
-        })
-
+        selected.append({**document, "relevance_score": score})
         if len(selected) >= MAX_DOCUMENTS:
             break
-
-    # Kama hakuna nyaraka zilizopata score,
-    # usidai kuwa zimejibu swali.
 
     return {
         "success": bool(selected),
         "category": category,
         "documents": selected,
-        "errors": errors,
+        "errors": errors[:20],
         "retrieved_at": current_time(),
         "location": location,
         "query": query,
-        "pdfs_discovered": len(pdf_links),
-        "pdfs_read_attempted": pdf_count
+        "pdfs_discovered": len(unique_links),
+        "pdfs_read_attempted": attempted
     }
 
 
@@ -1199,7 +1143,9 @@ MAELEKEZO YA LAZIMA KWA SHAMBABOT
 
 4. Ikiwa mkulima ameomba bulletin ya tarehe maalumu,
    hakikisha tarehe hiyo ipo kwenye jina au maandishi
-   ya bulletin kabla ya kusema umeipata.
+   ya PDF yenyewe. Tarehe ya ukurasa wa archive pekee
+   haitoshi kuthibitisha kuwa PDF hiyo ndiyo bulletin.
+   Ikiwa tarehe haionekani, sema haijathibitishwa.
 
 5. Tofautisha tarehe ya kuchapishwa kwa bulletin na
    kipindi ambacho bulletin inakizungumzia.

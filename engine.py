@@ -165,40 +165,37 @@ def save_memory(memory):
 # FARMER LOCATION
 # =====================================
 
-def get_farmer_location(
-    farmer_profile,
-    loc_context
-):
+def get_farmer_location(farmer_profile, loc_context, message=""):
+    """Build a location string, preferring a place explicitly named in this question."""
+    text = (message or "").casefold()
+    known_places = [
+        "kimamba", "kilosa", "morogoro", "mbeya", "iringa", "dodoma",
+        "kilombero", "ulanga", "gairo", "mvomero", "kilosa mjini",
+        "dar es salaam", "pwani", "tanga", "ruvuma"
+    ]
+    explicit = [place for place in known_places if place in text]
+    if explicit:
+        # Preserve the named locality and add the farmer's region as context,
+        # but do not silently substitute a profile location for the question.
+        parts = list(explicit)
+        if isinstance(farmer_profile, dict):
+            region = farmer_profile.get("region") or farmer_profile.get("mkoa")
+            if region and str(region).casefold() not in [x.casefold() for x in parts]:
+                parts.append(str(region))
+        return ", ".join(dict.fromkeys(parts))
 
     if isinstance(farmer_profile, dict):
-
-        possible_fields = [
-            "village",
-            "village_name",
-            "kata",
-            "ward",
-            "district",
-            "wilaya",
-            "region",
-            "mkoa",
-            "location"
-        ]
-
+        fields = ["village", "village_name", "kata", "ward", "district", "wilaya", "region", "mkoa", "location"]
         parts = []
-
-        for field in possible_fields:
-
+        for field in fields:
             value = farmer_profile.get(field)
-
-            if value and str(value) not in parts:
-                parts.append(str(value))
-
+            if value and str(value).strip() and str(value).casefold() not in {"sijui", "haijulikani", "unknown"}:
+                if str(value) not in parts:
+                    parts.append(str(value).strip())
         if parts:
             return ", ".join(parts)
-
     if loc_context:
         return str(loc_context)
-
     return "Tanzania"
 
 
@@ -287,64 +284,37 @@ def is_agriculture_question(message):
 # TMA WEATHER AGENT
 # =====================================
 
-def create_tma_weather_context(
-    message,
-    farmer_profile,
-    loc_context
-):
-
-    location = get_farmer_location(
-        farmer_profile,
-        loc_context
-    )
-
-    weather_result = get_weather_for_location(
-        location=location,
-        query=message
-    )
-
-    return format_weather_context(
-        weather_result
-    )
-
+def create_tma_weather_context(message, farmer_profile, loc_context):
+    """Retrieve official TMA evidence and return a guarded context for Gemini."""
     try:
-
-        # Tuma eneo na swali la mkulima kwa TMA Agent.
-        weather = get_weather_for_location(
-            location,
+        location = get_farmer_location(
+            farmer_profile,
+            loc_context,
+            message=message
+        )
+        logger.info("TMA lookup started | location=%s | query=%s", location, message[:250])
+        weather_result = get_weather_for_location(
+            location=location,
             query=message
         )
-
-        if not weather or not weather.get("success"):
-
-            logger.warning(
-                "TMA data unavailable."
-            )
-
-            return format_weather_context(weather)
-
+        if not isinstance(weather_result, dict):
+            logger.error("TMA returned unexpected result type: %s", type(weather_result).__name__)
+            return "TAARIFA ZA TMA HAZIJAPATIKANA. Mfumo ulipokea jibu lisilotarajiwa. Usibuni utabiri."
         logger.info(
-            "TMA data retrieved successfully."
+            "TMA lookup finished | success=%s | category=%s | docs=%s | pdfs=%s/%s",
+            weather_result.get("success"),
+            weather_result.get("category"),
+            len(weather_result.get("documents", [])),
+            weather_result.get("pdfs_read_attempted"),
+            weather_result.get("pdfs_discovered")
         )
-
-        # Tumia formatter ya tma_weather.py.
-        return format_weather_context(weather)
-
+        return format_weather_context(weather_result)
     except Exception as error:
-
-        logger.exception(
-            "TMA Agent error: %s",
-            error
+        logger.exception("TMA Agent error: %s", error)
+        return (
+            "TAARIFA ZA TMA HAZIJAPATIKANA. ShambaBot imeshindwa kuthibitisha "
+            "taarifa za TMA kwa sasa. Usibuni mvua, joto, tarehe au utabiri."
         )
-
-        return """
-TAARIFA ZA TMA HAZIJAPATIKANA.
-
-ShambaBot imeshindwa kusoma taarifa za TMA kwa sasa.
-
-Usibuni utabiri wa mvua, joto au hali ya hewa.
-Eleza kuwa huduma ya TMA haikupatikana kwa wakati huu.
-"""
 
 
 # =====================================
