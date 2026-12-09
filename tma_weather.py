@@ -1,4 +1,4 @@
-```python
+
 import requests
 from bs4 import BeautifulSoup
 from datetime import datetime
@@ -161,4 +161,4 @@ def get_weather_for_location(location):
         9. Kama taarifa hazitoshi, sema hivyo wazi.
         """
     }
-```
+
