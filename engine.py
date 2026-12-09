@@ -1,18 +1,27 @@
+import os
+import json
+import logging
+import tempfile
+
+from threading import RLock
+from pathlib import Path
+
 from google.genai import types
 from google import genai
 from dotenv import load_dotenv
 
+# TMA direct website reader
 from tma_weather import get_weather_for_location, format_weather_context
-
-from agriculture import AGRICULTURE_SYSTEM
-from farmer_engine import profile_context, get_farmer, normalize_phone
-from location_engine import location_context
-from tanzania_data import get_tanzania_agri_context, format_tanzania_agri_context
-from market_engine import search_market_prices, format_market_context
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
 
+from agriculture import AGRICULTURE_SYSTEM
+from farmer_engine import profile_context, get_farmer, normalize_phone
+from weather_engine import get_tma_weather, format_weather_context
+from location_engine import location_context
+from tanzania_data import get_tanzania_agri_context, format_tanzania_agri_context
+from market_engine import search_market_prices, format_market_context
 
 
 # =====================================
