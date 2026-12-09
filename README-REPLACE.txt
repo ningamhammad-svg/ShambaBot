@@ -1,25 +1,33 @@
-SHAMBABOT - FILES TO REPLACE
+SHAMBABOT - MAFaili YA AWAMU ZILIZOBAKI
 
-ZIP hii ina mafaili mawili tu yaliyorekebishwa baada ya ukaguzi wa ZIP uliyotuma:
-1. engine.py
-2. tma_weather.py
+ZIP hii ina replacement kamili za:
+- farmer_engine.py
+- location_engine.py
+- app.py
+- market_engine.py
+- tanzania_data.py
 
-NAMNA YA KUTUMIA
-1. Pakua ZIP hii na ifungue.
-2. Tengeneza backup ya engine.py na tma_weather.py zilizopo kwenye GitHub/project yako.
-3. Replace mafaili hayo mawili kwa yaliyomo kwenye ZIP hii.
-4. Usibadilishe app.py, farmer_engine.py, market_engine.py au mafaili mengine katika hatua hii.
-5. Hakikisha requirements.txt ina: requests, beautifulsoup4, pypdf, google-genai, python-dotenv, flask, gunicorn.
-6. Deploy kwenye Render, kisha tuma majaribio ya bulletin ya tarehe maalumu na utabiri wa mwezi.
+JINSI YA KUWEKA
+1. Hifadhi backup ya mafaili ya sasa.
+2. Copy mafaili haya kwenye root ya ShambaBot na replace yenye majina yanayofanana.
+3. Usifute farmers.json au memory.json. Hakikisha SHAMBABOT_DATA_DIR inaelekeza kwenye persistent disk ya Render.
+4. Hakikisha requirements.txt ina Flask, requests, python-dotenv na dependencies za engine/Gemini zilizopo tayari.
+5. Deploy, kisha jaribu usajili, WASIFU, BADILI, GPS, ujumbe wa maandishi na picha.
 
-ENV HIARI
-TMA_TIMEOUT_SECONDS=30
-TMA_CACHE_SECONDS=600
-TMA_MAX_PDF_FILES=40
-TMA_AGROMET_PAGES=8
+ENV VARS
+- WhatsApp: WHATSAPP_TOKEN, PHONE_NUMBER_ID, VERIFY_TOKEN, GRAPH_VERSION.
+- Webhook signature: META_APP_SECRET (pendekezwa kuwekwa; bila hiyo signature verification imezimwa).
+- Farmer data persistence: SHAMBABOT_DATA_DIR.
+- Market feed: MARKET_API_URL, MARKET_API_KEY, MARKET_TIMEOUT_SECONDS.
+- Tanzania agriculture feed: TZ_AGRI_API_URL, TZ_AGRI_API_KEY, TZ_AGRI_TIMEOUT_SECONDS.
 
-MUHIMU
-- Code hizi zimekaguliwa kwa Python syntax (py_compile), lakini hazijajaribiwa dhidi ya tovuti ya TMA/Render ndani ya mazingira haya.
-- Mfumo bado hauwezi kusoma PDF iliyoskanwa kama picha bila OCR.
-- TMA inaweza kubadilisha muundo wa tovuti; log za Render ndizo zitathibitisha ufanisi wa retrieval.
-- Usipakie .env au API keys kwenye GitHub.
+MUHIMU KUHUSU DATA FEEDS
+market_engine.py na tanzania_data.py hazibuni API za TARI/Wizara/masoko. Lazima uweke endpoint halisi, iliyoidhinishwa na inayofuata JSON schema iliyoelezwa ndani ya mafaili. Bila endpoint, bot itasema data haijathibitishwa.
+
+WEBHOOK
+- Dedupe ya message ID ni ya process moja tu. Ikiwa Render ina instances nyingi, tumia Redis/database ya pamoja ili kuzuia duplicate processing kwa uhakika.
+- Webhook bado inachakata ujumbe ndani ya request; kwa traffic kubwa, hatua inayofuata ni queue/background worker.
+- Signature verification itawashwa tu META_APP_SECRET ikiwa imewekwa.
+
+COMPATIBILITY
+Public functions zilizohifadhiwa kwa engine.py: farmer_engine.profile_context/get_farmer/normalize_phone/process_registration_message/save_gps_location; location_engine.location_context; market_engine.search_market_prices/format_market_context; tanzania_data.get_tanzania_agri_context/format_tanzania_agri_context.

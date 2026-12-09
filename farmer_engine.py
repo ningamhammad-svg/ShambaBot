@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import tempfile
+import math
 
 from pathlib import Path
 from threading import RLock
@@ -48,10 +49,12 @@ UNKNOWN = {
 # =====================================
 
 def normalize_phone(phone):
-
-    digits = re.sub(r"\D", "", str(phone or ""))
-
-    return digits
+    """Normalize WhatsApp sender IDs to digits without guessing country codes."""
+    value = str(phone or "").strip()
+    # WhatsApp IDs may arrive as 255... or 255...@c.us from other gateways.
+    if "@" in value:
+        value = value.split("@", 1)[0]
+    return re.sub(r"\D", "", value)
 
 
 def _now():
@@ -527,12 +530,8 @@ def process_registration_message(phone, message):
             value = text[:500]
 
             if lower in UNKNOWN and next_field in {
-                "ward",
-                "village",
-                "farm_size",
-                "soil_type"
+                "ward", "village", "farm_size", "soil_type", "region", "district"
             }:
-
                 value = "Haijulikani"
 
             profile[next_field] = value
@@ -640,12 +639,15 @@ def save_gps_location(phone, latitude, longitude, address=None):
 
     key = normalize_phone(phone)
 
-    lat = float(latitude)
-
-    lon = float(longitude)
+    try:
+        lat = float(latitude)
+        lon = float(longitude)
+    except (TypeError, ValueError):
+        raise ValueError("GPS coordinates lazima ziwe namba.")
 
     if not key or not (
-        -90 <= lat <= 90
+        math.isfinite(lat) and math.isfinite(lon)
+        and -90 <= lat <= 90
         and -180 <= lon <= 180
     ):
 
