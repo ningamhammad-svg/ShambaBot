@@ -1,4 +1,4 @@
-```python
+
 """Farmer registration/profile storage for ShambaBot."""
 
 import json
@@ -760,4 +760,3 @@ def profile_context(phone):
         "Usidai kuwa GPS imethibitisha jina la kijiji "
         "bila reverse-geocoding iliyothibitishwa."
     )
-```
