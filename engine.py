@@ -29,7 +29,7 @@ from farmer_engine import (
     normalize_phone
 )
 
-from location_engine import location_context
+from location_engine import location_context, resolve_query_location
 
 from tanzania_data import (
     get_tanzania_agri_context,
@@ -224,7 +224,18 @@ def is_weather_question(message):
         "kesho",
         "wiki hii",
         "mwelekeo wa mvua",
-        "hali ya anga"
+        "hali ya anga",
+        "bulletin",
+        "bulletins",
+        "jarida la tma",
+        "taarifa ya tma",
+        "taarifa za tma",
+        "tma bulletin",
+        "agromet",
+        "agrometeorological",
+        "utabiri wa tma",
+        "tma imetoa",
+        "tma iliyotolewa"
     ]
 
     message = (message or "").casefold()
@@ -284,22 +295,29 @@ def is_agriculture_question(message):
 # TMA WEATHER AGENT
 # =====================================
 
-def create_tma_weather_context(message, farmer_profile, loc_context):
-    """Retrieve official TMA evidence and return a guarded context for Gemini."""
+def create_tma_weather_context(message, farmer_profile, loc_context, phone=None):
+    """Retrieve official TMA evidence using the question's explicit location first."""
     try:
-        location = get_farmer_location(
-            farmer_profile,
-            loc_context,
-            message=message
+        # Query location has priority over the saved profile. The resolver only
+        # returns a phrase explicitly stated by the farmer, otherwise profile location.
+        if phone:
+            location = resolve_query_location(phone, message)
+        else:
+            location = get_farmer_location(farmer_profile, loc_context, message=message)
+
+        if not location or location == "Eneo halijathibitishwa":
+            location = "Tanzania"
+
+        logger.info(
+            "TMA lookup started | location=%s | query=%s",
+            location,
+            (message or "")[:250]
         )
-        logger.info("TMA lookup started | location=%s | query=%s", location, message[:250])
-        weather_result = get_weather_for_location(
-            location=location,
-            query=message
-        )
+        weather_result = get_weather_for_location(location=location, query=message)
         if not isinstance(weather_result, dict):
             logger.error("TMA returned unexpected result type: %s", type(weather_result).__name__)
             return "TAARIFA ZA TMA HAZIJAPATIKANA. Mfumo ulipokea jibu lisilotarajiwa. Usibuni utabiri."
+
         logger.info(
             "TMA lookup finished | success=%s | category=%s | docs=%s | pdfs=%s/%s",
             weather_result.get("success"),
@@ -472,6 +490,7 @@ def ask_shambabot(
         farmer_profile = get_farmer(phone)
 
         loc_context = location_context(phone)
+        query_location = resolve_query_location(phone, message)
 
         # ---------------------------------
         # INITIAL CONTEXTS
@@ -514,7 +533,8 @@ def ask_shambabot(
             weather_context = create_tma_weather_context(
                 message,
                 farmer_profile,
-                loc_context
+                loc_context,
+                phone=phone
             )
 
         # ---------------------------------
@@ -567,9 +587,14 @@ TAARIFA ZA MKULIMA:
 {farmer_info}
 
 
-TAARIFA ZA ENEO:
+TAARIFA ZA ENEO LA MKULIMA KUTOKA KWENYE WASIFU:
 
 {loc_context}
+
+
+ENEO LINALOULIZIWA KWENYE UJUMBE HUU:
+
+{query_location}
 
 
 TAARIFA ZA HALI YA HEWA KUTOKA TMA:
@@ -600,8 +625,9 @@ MAELEKEZO YA JUMLA:
 
 KANUNI ZA TMA NA HALI YA HEWA:
 
-1. Kwa swali la hali ya hewa, tumia taarifa za TMA
-   zilizoambatanishwa hapo juu.
+1. Kwa swali la hali ya hewa AU bulletin/taarifa ya TMA,
+   tumia taarifa za TMA zilizoambatanishwa hapo juu.
+   Usijibu kwa maarifa ya jumla kana kwamba umeisoma bulletin.
 
 2. Soma taarifa zote zilizopatikana, si sentensi moja tu.
 

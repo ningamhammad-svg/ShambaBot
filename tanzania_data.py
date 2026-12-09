@@ -70,7 +70,7 @@ def format_tanzania_agri_context(data):
     if data.get("available"):
         return (
             "DATA YA KILIMO TANZANIA ILIYOPATIKANA KUTOKA ENDPOINT ILIYOSANIDIWA\n"
-            f"Chanzo kilichoripotiwa na endpoint: {data.get('source') or 'hakikutajwa'}\n"
+            f"Chanzo kilichoripotiwa na endpoint (hakijathibitishwa kivyake): {data.get('source') or 'hakikutajwa'}\n"
             f"Tarehe ya chanzo: {data.get('updated_at') or 'haikutolewa'}\n"
             f"Eneo: {data.get('location') or 'halijatajwa'}\n"
             f"Zao: {data.get('crop') or 'halijatajwa'}\n"

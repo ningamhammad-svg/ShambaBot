@@ -30,33 +30,45 @@ MAX_IMAGE_SIZE = int(os.getenv("MAX_IMAGE_SIZE_BYTES", str(5 * 1024 * 1024)))
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 ALLOWED_MEDIA_HOSTS = ("facebook.com", "fbcdn.net", "fbsbx.com")
 
-# In-process duplicate suppression. For multiple Render instances, use a shared DB/Redis.
+# In-process duplicate suppression. For multiple Render instances, use shared storage.
 _seen_ids = {}
+_inflight_ids = set()
 _seen_lock = threading.Lock()
 SEEN_TTL_SECONDS = int(os.getenv("WEBHOOK_DEDUPE_TTL_SECONDS", "86400"))
 
 
-def _already_seen(message_id):
+def _claim_message(message_id):
+    """Claim an ID while processing; failed work is released for Meta retry."""
     if not message_id:
-        return False
+        return True
     now = time.time()
     with _seen_lock:
         expired = [key for key, ts in _seen_ids.items() if now - ts > SEEN_TTL_SECONDS]
         for key in expired:
             _seen_ids.pop(key, None)
-        if message_id in _seen_ids:
-            return True
-        _seen_ids[message_id] = now
-        # Bound memory use during long-lived processes.
-        if len(_seen_ids) > 10000:
-            for key, _ in sorted(_seen_ids.items(), key=lambda item: item[1])[:2000]:
-                _seen_ids.pop(key, None)
-    return False
+        if message_id in _seen_ids or message_id in _inflight_ids:
+            return False
+        _inflight_ids.add(message_id)
+        return True
+
+
+def _finish_message(message_id, success):
+    if not message_id:
+        return
+    with _seen_lock:
+        _inflight_ids.discard(message_id)
+        if success:
+            _seen_ids[message_id] = time.time()
+            if len(_seen_ids) > 10000:
+                oldest = sorted(_seen_ids.items(), key=lambda item: item[1])[:2000]
+                for key, _ in oldest:
+                    _seen_ids.pop(key, None)
 
 
 def _verify_signature(raw_body):
     if not APP_SECRET:
-        # Optional during initial setup; configure META_APP_SECRET in production.
+        # Kept permissive for backwards compatibility, but production must set this.
+        logger.error("META_APP_SECRET haijawekwa; webhook signature verification is DISABLED")
         return True
     supplied = request.headers.get("X-Hub-Signature-256", "")
     if not supplied.startswith("sha256="):
@@ -163,13 +175,16 @@ def _handle_one_message(message):
     kind = message.get("type")
     if not phone:
         return
-    if _already_seen(message_id):
-        logger.info("Ignoring duplicate WhatsApp message id=%s", message_id)
+    if not _claim_message(message_id):
+        logger.info("Ignoring duplicate/in-flight WhatsApp message id=%s", message_id)
         return
+
+    delivered = False
     try:
         if kind == "text":
             body = (message.get("text") or {}).get("body", "").strip()
             if not body:
+                _finish_message(message_id, True)
                 return
             answer = process_text_message(phone, body)
         elif kind == "image":
@@ -182,12 +197,20 @@ def _handle_one_message(message):
                 "au GPS location kupitia WhatsApp."
             )
         send_whatsapp_message(phone, answer)
+        delivered = True
     except Exception:
         logger.exception("Message processing failed; message_id=%s type=%s", message_id, kind)
         try:
-            send_whatsapp_message(phone, "Samahani mkulima 🌱 Nimepata changamoto kuchakata ujumbe wako. Tafadhali jaribu tena baadaye.")
+            send_whatsapp_message(
+                phone,
+                "Samahani mkulima 🌱 Nimepata changamoto kuchakata ujumbe wako. "
+                "Tafadhali jaribu tena baadaye."
+            )
+            delivered = True
         except Exception:
             logger.exception("Could not send fallback WhatsApp response")
+    finally:
+        _finish_message(message_id, delivered)
 
 
 @app.post("/webhook")

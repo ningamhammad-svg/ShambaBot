@@ -442,32 +442,24 @@ def process_registration_message(phone, message):
 
         return True, start_registration(key)
 
-    # UPDATE PROFILE
-
-    if lower in {
-        "sasisha taarifa",
-        "badili taarifa",
-        "update profile"
-    }:
-
-        with _LOCK:
-
-            data = _load()
-
-            profile = data.setdefault(
-                key,
-                _new_profile(key)
-            )
-
-            profile["registration_status"] = "in_progress"
-
-            profile["updated_at"] = _now()
-
-            data[key] = profile
-
-            _save(data)
-
-        return True, start_registration(key)
+    # UPDATE PROFILE: use explicit field edits to avoid reopening a completed
+    # registration that has no missing required fields.
+    if lower in {"sasisha taarifa", "badili taarifa", "update profile"}:
+        profile = get_farmer(key)
+        if not profile:
+            return True, start_registration(key)
+        return True, (
+            "Unaweza kusasisha sehemu yoyote kwa kutumia amri hizi:\n\n"
+            "BADILI: jina=Jina Jipya\n"
+            "BADILI: mkoa=Morogoro\n"
+            "BADILI: wilaya=Kilosa\n"
+            "BADILI: kata=Kimamba\n"
+            "BADILI: kijiji=Kijiji Jina\n"
+            "BADILI: mazao=Mahindi, maharage\n"
+            "BADILI: ukubwa=Ekari 5\n"
+            "BADILI: udongo=Kichanga\n\n"
+            "Tuma amri moja kwa kila sehemu unayotaka kubadilisha."
+        )
 
     # UPDATE ONE FIELD
 
@@ -529,9 +521,7 @@ def process_registration_message(phone, message):
 
             value = text[:500]
 
-            if lower in UNKNOWN and next_field in {
-                "ward", "village", "farm_size", "soil_type", "region", "district"
-            }:
+            if lower in UNKNOWN:
                 value = "Haijulikani"
 
             profile[next_field] = value

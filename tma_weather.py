@@ -546,6 +546,39 @@ def extract_date_keywords(query):
     return list(dict.fromkeys(found))
 
 
+def extract_requested_calendar_date(query):
+    """Return (day, English month, year) for a specific requested date, if present."""
+    q = normalize_text(query)
+    month_pattern = "|".join(sorted((re.escape(k) for k in MONTHS), key=len, reverse=True))
+    match = re.search(r"\b(\d{1,2})\s+(" + month_pattern + r")\s+(20\d{2})\b", q)
+    if match:
+        return int(match.group(1)), MONTHS[match.group(2)], int(match.group(3))
+    match = re.search(r"\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2})\b", q)
+    if match:
+        day, month_num, year = map(int, match.groups())
+        month_names = {1:"january",2:"february",3:"march",4:"april",5:"may",6:"june",7:"july",8:"august",9:"september",10:"october",11:"november",12:"december"}
+        if month_num in month_names and 1 <= day <= 31:
+            return day, month_names[month_num], year
+    return None
+
+
+def requested_date_mentioned(text, requested_date):
+    """Detect the requested calendar date in document text (not proof it is issue date)."""
+    if not requested_date:
+        return False
+    day, month, year = requested_date
+    value = normalize_text(text)
+    month_forms = [name for name, english in MONTHS.items() if english == month]
+    for form in month_forms:
+        if re.search(r"\b0?" + str(day) + r"\s+(?:st|nd|rd|th)?\s*" + re.escape(form) + r"\s*,?\s*" + str(year) + r"\b", value):
+            return True
+    numeric_patterns = [
+        rf"\b0?{day}[/-]0?{int(datetime.strptime(month, '%B').month)}[/-]{year}\b",
+        rf"\b{year}-0?{int(datetime.strptime(month, '%B').month)}-0?{day}\b",
+    ]
+    return any(re.search(pattern, value) for pattern in numeric_patterns)
+
+
 # =====================================================
 # LOCATION INTELLIGENCE
 # =====================================================
@@ -754,6 +787,14 @@ def score_document(
     )
 
     score = 0
+    requested_date = extract_requested_calendar_date(query)
+    if requested_date:
+        # A matching date boosts a document, but does not alone prove that it
+        # is the publication date; the surrounding PDF wording must be checked.
+        if requested_date_mentioned(title + " " + content, requested_date):
+            score += 180
+        elif category == "agromet":
+            score -= 20
 
     # ---------------------------------
     # Source type priority
@@ -897,6 +938,11 @@ def search_tma(location="", query=""):
     ranked = []
     for document in all_documents:
         score = score_document(document, query, location, category)
+        requested_date = extract_requested_calendar_date(query)
+        document = dict(document)
+        document["requested_date_mentioned"] = requested_date_mentioned(
+            document.get("name", "") + " " + document.get("text", ""), requested_date
+        ) if requested_date else None
         # Prefer an actual bulletin PDF over its archive/listing HTML page.
         if document.get("type") == "PDF":
             score += 25
@@ -965,6 +1011,7 @@ def get_weather_for_location(location, query=""):
                 "type": document["type"],
                 "source_type": document["source_type"],
                 "relevance_score": document["relevance_score"],
+                "requested_date_mentioned": document.get("requested_date_mentioned"),
                 "text": document["text"][:MAX_DOCUMENT_TEXT]
             })
 
@@ -1111,6 +1158,10 @@ Eleza kwa mkulima kuwa mfumo haujaweza kuthibitisha taarifa.
             "Alama ya umuhimu wa utafutaji: "
             + str(document.get("relevance_score"))
         )
+        sections.append(
+            "Tarehe iliyoombwa imetajwa ndani ya nyaraka: "
+            + str(document.get("requested_date_mentioned"))
+        )
 
         sections.append(
             "Maandishi ya nyaraka:\n"
@@ -1142,10 +1193,14 @@ MAELEKEZO YA LAZIMA KWA SHAMBABOT
    Swali la msimu litumie utabiri wa msimu.
 
 4. Ikiwa mkulima ameomba bulletin ya tarehe maalumu,
-   hakikisha tarehe hiyo ipo kwenye jina au maandishi
-   ya PDF yenyewe. Tarehe ya ukurasa wa archive pekee
-   haitoshi kuthibitisha kuwa PDF hiyo ndiyo bulletin.
-   Ikiwa tarehe haionekani, sema haijathibitishwa.
+   angalia kama tarehe ipo ndani ya PDF yenyewe.
+   Alama "Tarehe iliyoombwa imetajwa" ni dalili tu:
+   si uthibitisho wa tarehe ya kuchapishwa. Soma sentensi
+   inayozunguka tarehe na uhakikishe inaeleza tarehe ya
+   kutolewa/kuchapishwa, si kipindi cha tathmini au utabiri.
+   Ikiwa PDF haisemi wazi tarehe ya kutolewa, sema
+   tarehe ya bulletin haijathibitishwa. Usitumie tarehe
+   ya archive HTML kama uthibitisho wa tarehe ya PDF.
 
 5. Tofautisha tarehe ya kuchapishwa kwa bulletin na
    kipindi ambacho bulletin inakizungumzia.
