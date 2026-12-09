@@ -2,6 +2,7 @@ import os
 import json
 import logging
 import tempfile
+from tma_weather import get_weather_for_location
 from threading import RLock
 from google.genai import types
 from pathlib import Path
