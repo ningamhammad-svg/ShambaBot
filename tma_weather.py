@@ -1,105 +1,127 @@
 import requests
 import logging
 import re
+import io
 
 from bs4 import BeautifulSoup
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
+from urllib.parse import urljoin, urlparse
+
+try:
+    from pypdf import PdfReader
+except ImportError:
+    PdfReader = None
 
 
-# =====================================
+# =====================================================
 # CONFIGURATION
-# =====================================
-
-TMA_10DAY_URL = (
-    "https://meteo.go.tz/index.php/ten_days_forecasts"
-)
+# =====================================================
 
 TMA_HOME_URL = "https://www.meteo.go.tz/"
 
+TMA_SOURCES = [
+    {
+        "name": "Utabiri wa siku 10",
+        "url": "https://meteo.go.tz/index.php/ten_days_forecasts",
+        "type": "forecast"
+    },
+    {
+        "name": "Utabiri wa mwezi",
+        "url": "https://www.meteo.go.tz/index.php/monthly_forecasts",
+        "type": "monthly"
+    },
+    {
+        "name": "Utabiri wa msimu",
+        "url": "https://meteo.go.tz/index.php/seasional_forecasts",
+        "type": "seasonal"
+    },
+    {
+        "name": "Taarifa za hali ya hewa na kilimo",
+        "url": "https://meteo.go.tz/publications/agrometeorological-bulletins?page=1",
+        "type": "agromet"
+    }
+]
+
 TIMEOUT = 25
+MAX_PDF_FILES = 6
+MAX_TEXT_LENGTH = 18000
 
 TZ = ZoneInfo("Africa/Dar_es_Salaam")
 
 logger = logging.getLogger("ShambaBot.TMA")
 
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 Chrome/120 Safari/537.36"
+    ),
+    "Accept": "text/html,application/pdf,*/*"
+}
 
 MONTHS = {
-    "januari": 1,
-    "january": 1,
-    "februari": 2,
-    "february": 2,
-    "march": 3,
-    "mach": 3,
-    "april": 4,
-    "aprili": 4,
-    "may": 5,
-    "mei": 5,
-    "june": 6,
-    "juni": 6,
-    "july": 7,
-    "julai": 7,
-    "august": 8,
-    "agosti": 8,
-    "september": 9,
-    "septemba": 9,
-    "october": 10,
-    "oktoba": 10,
-    "november": 11,
-    "novemba": 11,
-    "december": 12,
-    "desemba": 12
+    "january": 1, "januari": 1,
+    "february": 2, "februari": 2,
+    "march": 3, "mach": 3,
+    "april": 4, "aprili": 4,
+    "may": 5, "mei": 5,
+    "june": 6, "juni": 6,
+    "july": 7, "julai": 7,
+    "august": 8, "agosti": 8,
+    "september": 9, "septemba": 9,
+    "october": 10, "oktoba": 10,
+    "november": 11, "novemba": 11,
+    "december": 12, "desemba": 12
 }
 
 
-# =====================================
-# HTTP REQUEST
-# =====================================
+# =====================================================
+# GENERAL HELPERS
+# =====================================================
 
-def fetch_tma_page(url):
+def clean_text(text):
+    text = re.sub(r"\s+", " ", text or "")
+    return text.strip()
 
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 Chrome/120 Safari/537.36"
-        ),
-        "Accept": "text/html,application/xhtml+xml"
-    }
+
+def is_official_tma_url(url):
+    """
+    Ruhusu tovuti rasmi za TMA pekee.
+    """
+
+    try:
+        hostname = urlparse(url).hostname or ""
+
+        return (
+            hostname == "meteo.go.tz"
+            or hostname == "www.meteo.go.tz"
+        )
+
+    except Exception:
+        return False
+
+
+def fetch_url(url):
+    if not is_official_tma_url(url):
+        raise ValueError("URL si ya tovuti rasmi ya TMA.")
 
     response = requests.get(
         url,
-        headers=headers,
+        headers=HEADERS,
         timeout=TIMEOUT
     )
 
     response.raise_for_status()
 
-    response.encoding = response.apparent_encoding
-
-    return response.text
+    return response
 
 
-# =====================================
-# TEXT CLEANING
-# =====================================
+# =====================================================
+# HTML READER
+# =====================================================
 
-def clean_text(text):
-
-    text = re.sub(r"\s+", " ", text or "")
-
-    return text.strip()
-
-
-# =====================================
-# EXTRACT PAGE TEXT
-# =====================================
-
-def extract_tma_text(html):
-
-    soup = BeautifulSoup(
-        html,
-        "html.parser"
-    )
+def extract_html_content(html):
+    soup = BeautifulSoup(html, "html.parser")
 
     for element in soup([
         "script",
@@ -107,80 +129,382 @@ def extract_tma_text(html):
         "nav",
         "footer",
         "header",
-        "noscript"
+        "noscript",
+        "form"
     ]):
-
         element.decompose()
 
     lines = []
 
     for element in soup.find_all([
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "p",
-        "li",
-        "td"
+        "h1", "h2", "h3", "h4",
+        "p", "li", "td", "th"
     ]):
 
         text = clean_text(
             element.get_text(" ", strip=True)
         )
 
-        if text and len(text) > 15:
-
+        if text and len(text) > 12:
             lines.append(text)
 
-    # Remove duplicates while preserving order.
-
-    unique_lines = list(dict.fromkeys(lines))
-
-    return unique_lines
+    # Ondoa marudio bila kubadilisha mpangilio.
+    return list(dict.fromkeys(lines))
 
 
-# =====================================
-# FIND FORECAST SECTION
-# =====================================
+# =====================================================
+# PDF DISCOVERY
+# =====================================================
 
-def extract_forecast_section(lines):
+def discover_pdf_links(html, page_url):
+    soup = BeautifulSoup(html, "html.parser")
 
+    pdf_links = []
+
+    for link in soup.find_all("a", href=True):
+
+        href = link.get("href", "").strip()
+
+        if not href:
+            continue
+
+        full_url = urljoin(page_url, href)
+
+        if not is_official_tma_url(full_url):
+            continue
+
+        label = clean_text(
+            link.get_text(" ", strip=True)
+        )
+
+        if (
+            ".pdf" in full_url.lower()
+            or "pdf" in label.lower()
+            or "bulletin" in label.lower()
+        ):
+            pdf_links.append({
+                "url": full_url,
+                "title": label or "Taarifa ya PDF ya TMA"
+            })
+
+    # Ondoa URL zinazojirudia.
+    unique = {}
+    for item in pdf_links:
+        unique[item["url"]] = item
+
+    return list(unique.values())
+
+
+# =====================================================
+# PDF READER
+# =====================================================
+
+def read_tma_pdf(url):
+    if PdfReader is None:
+        return ""
+
+    try:
+        response = fetch_url(url)
+
+        content_type = response.headers.get(
+            "Content-Type", ""
+        ).lower()
+
+        if (
+            "pdf" not in content_type
+            and not url.lower().endswith(".pdf")
+        ):
+            return ""
+
+        reader = PdfReader(
+            io.BytesIO(response.content)
+        )
+
+        pages_text = []
+
+        for page in reader.pages[:25]:
+
+            text = page.extract_text() or ""
+
+            text = clean_text(text)
+
+            if text:
+                pages_text.append(text)
+
+        return "\n".join(pages_text)[:12000]
+
+    except Exception:
+        logger.exception("Imeshindikana kusoma PDF: %s", url)
+        return ""
+
+
+# =====================================================
+# READ ALL OFFICIAL TMA SOURCES
+# =====================================================
+
+def read_all_tma_sources():
+    documents = []
+    discovered_pdfs = []
+
+    for source in TMA_SOURCES:
+
+        try:
+            logger.info(
+                "Inasoma chanzo cha TMA: %s",
+                source["name"]
+            )
+
+            response = fetch_url(source["url"])
+
+            response.encoding = response.apparent_encoding
+
+            lines = extract_html_content(
+                response.text
+            )
+
+            if lines:
+
+                documents.append({
+                    "title": source["name"],
+                    "url": source["url"],
+                    "type": source["type"],
+                    "text": "\n".join(lines)
+                })
+
+            discovered_pdfs.extend(
+                discover_pdf_links(
+                    response.text,
+                    source["url"]
+                )
+            )
+
+        except Exception:
+            logger.exception(
+                "Imeshindikana kusoma: %s",
+                source["url"]
+            )
+
+    # Soma PDF chache zenye uwezekano mkubwa wa kuwa
+    # na taarifa za utabiri au kilimo.
     keywords = [
-        "MWELEKEO WA HALI YA HEWA",
-        "10 DAYS FORECAST",
-        "UTABIRI WA SIKU KUMI",
-        "UTABIRI WA HALI YA HEWA"
+        "forecast",
+        "bulletin",
+        "agromet",
+        "weather",
+        "mvua",
+        "december",
+        "desemba",
+        "november",
+        "novemba"
     ]
 
-    start = None
+    discovered_pdfs.sort(
+        key=lambda item: sum(
+            word in (
+                item["title"] + " " + item["url"]
+            ).lower()
+            for word in keywords
+        ),
+        reverse=True
+    )
 
-    for index, line in enumerate(lines):
+    seen = set()
+    pdf_count = 0
 
-        upper = line.upper()
+    for pdf in discovered_pdfs:
 
-        if any(keyword in upper for keyword in keywords):
+        if pdf["url"] in seen:
+            continue
 
-            start = index
+        seen.add(pdf["url"])
 
+        if pdf_count >= MAX_PDF_FILES:
             break
 
-    if start is None:
+        pdf_text = read_tma_pdf(pdf["url"])
 
-        return []
+        if pdf_text and len(pdf_text) > 100:
 
-    # Keep the forecast section, not the entire website.
+            documents.append({
+                "title": pdf["title"],
+                "url": pdf["url"],
+                "type": "pdf",
+                "text": pdf_text
+            })
 
-    section = lines[start:start + 100]
+            pdf_count += 1
 
-    return section
+    return documents
 
 
-# =====================================
-# EXTRACT FORECAST DATES
-# =====================================
+# =====================================================
+# LOCATION MATCHING
+# =====================================================
+
+def analyze_location(location, documents):
+    location_lower = (location or "").casefold()
+
+    all_text = "\n".join(
+        document["text"] for document in documents
+    ).casefold()
+
+    # Kwanza angalia wilaya ikiwa imetajwa moja kwa moja.
+    districts = [
+        "kilosa",
+        "kilombero",
+        "ulanga",
+        "malinyi",
+        "morogoro mjini",
+        "morogoro municipal",
+        "gairo",
+        "mvomero"
+    ]
+
+    requested_district = next(
+        (
+            district for district in districts
+            if district in location_lower
+        ),
+        None
+    )
+
+    if requested_district and requested_district in all_text:
+
+        return {
+            "matched": True,
+            "level": "district",
+            "message": (
+                f"{requested_district.title()} imetajwa "
+                "moja kwa moja kwenye taarifa."
+            )
+        }
+
+    # Angalia mkoa.
+    regions = [
+        "morogoro",
+        "mbeya"
+    ]
+
+    requested_region = next(
+        (
+            region for region in regions
+            if region in location_lower
+        ),
+        None
+    )
+
+    if requested_region and requested_region in all_text:
+
+        return {
+            "matched": True,
+            "level": "regional",
+            "message": (
+                f"Mkoa wa {requested_region.title()} "
+                "umetajwa kwenye taarifa. Hii haimaanishi "
+                "kuwa kila wilaya ya mkoa huo imepewa "
+                "utabiri mahsusi."
+            )
+        }
+
+    # Taarifa inaweza kuwa ya kanda au Tanzania nzima.
+    zone_keywords = [
+        "northern zone",
+        "southern zone",
+        "coastal areas",
+        "central zone",
+        "southwestern highlands",
+        "nyanda za juu kusini",
+        "ukanda wa pwani",
+        "kanda ya kusini"
+    ]
+
+    matched_zones = [
+        zone for zone in zone_keywords
+        if zone in all_text
+    ]
+
+    if matched_zones:
+        return {
+            "matched": False,
+            "level": "zone",
+            "message": (
+                "Taarifa ina maelezo ya kanda za Tanzania, "
+                "lakini uhusiano wa moja kwa moja na eneo "
+                "lililoombwa haujathibitishwa."
+            )
+        }
+
+    return {
+        "matched": False,
+        "level": "unknown",
+        "message": (
+            "Eneo lililoombwa halijapatikana moja kwa moja "
+            "kwenye taarifa zilizosomewa."
+        )
+    }
+
+
+# =====================================================
+# SEARCH RELEVANT INFORMATION
+# =====================================================
+
+def score_document(document, query, location):
+    text = (
+        document["title"] + " " + document["text"]
+    ).casefold()
+
+    score = 0
+
+    search_terms = [
+        "utabiri",
+        "forecast",
+        "mvua",
+        "rainfall",
+        "weather",
+        "hali ya hewa",
+        "morogoro",
+        "mbeya",
+        "kilosa",
+        "desemba",
+        "december"
+    ]
+
+    for word in search_terms:
+        if word in text:
+            score += 2
+
+    if location:
+        for word in location.casefold().split():
+            if len(word) > 2 and word in text:
+                score += 5
+
+    if query:
+        for word in query.casefold().split():
+            if len(word) > 3 and word in text:
+                score += 3
+
+    return score
+
+
+def select_relevant_documents(documents, query, location):
+    ranked = sorted(
+        documents,
+        key=lambda document: score_document(
+            document,
+            query,
+            location
+        ),
+        reverse=True
+    )
+
+    return ranked[:6]
+
+
+# =====================================================
+# FORECAST DATE EXTRACTION
+# =====================================================
 
 def extract_forecast_dates(text):
-
     text = (text or "").casefold()
 
     pattern = (
@@ -188,10 +512,7 @@ def extract_forecast_dates(text):
         r"\s+([a-zA-Z]+)[,\s]+(\d{4})"
     )
 
-    matches = re.findall(
-        pattern,
-        text
-    )
+    matches = re.findall(pattern, text)
 
     for start_day, end_day, month_name, year in matches:
 
@@ -201,7 +522,6 @@ def extract_forecast_dates(text):
             continue
 
         try:
-
             start_date = date(
                 int(year),
                 month,
@@ -214,28 +534,23 @@ def extract_forecast_dates(text):
                 int(end_day)
             )
 
-            if end_date < start_date:
-                continue
-
-            return start_date, end_date
+            if end_date >= start_date:
+                return start_date, end_date
 
         except ValueError:
-
             continue
 
     return None, None
 
 
-# =====================================
+# =====================================================
 # CHECK FORECAST FRESHNESS
-# =====================================
+# =====================================================
 
 def check_forecast_freshness(start_date, end_date):
-
     today = datetime.now(TZ).date()
 
     if not start_date or not end_date:
-
         return {
             "is_current": False,
             "covers_next_10_days": False,
@@ -247,32 +562,30 @@ def check_forecast_freshness(start_date, end_date):
     requested_end = today + timedelta(days=9)
 
     if end_date < today:
-
         return {
             "is_current": False,
             "covers_next_10_days": False,
             "message": (
-                "Utabiri uliopatikana umepitwa na wakati."
+                "Taarifa hii ni ya kipindi kilichopita; "
+                "itachukuliwa kama taarifa ya kihistoria."
             )
         }
 
     if start_date > today:
-
         return {
             "is_current": True,
             "covers_next_10_days": False,
             "message": (
-                "Utabiri unaanza baadaye kuliko leo."
+                "Utabiri unaanza tarehe ya baadaye."
             )
         }
 
     if end_date < requested_end:
-
         return {
             "is_current": True,
             "covers_next_10_days": False,
             "message": (
-                "Utabiri bado una siku zinazohusika, "
+                "Utabiri una baadhi ya siku zinazohusika, "
                 "lakini haujafunika siku zote kumi zijazo."
             )
         }
@@ -281,109 +594,61 @@ def check_forecast_freshness(start_date, end_date):
         "is_current": True,
         "covers_next_10_days": True,
         "message": (
-            "Tarehe za utabiri zinafunika siku kumi zijazo."
+            "Utabiri unafunika siku kumi zijazo."
         )
     }
 
 
-# =====================================
-# LOCATION MATCHING
-# =====================================
+# =====================================================
+# MAIN TMA AGENT
+# =====================================================
 
-def analyze_location(location, forecast_text):
+def read_tma_forecast(query=None, location=None):
 
-    location_lower = (location or "").casefold()
+    retrieved_at = datetime.now(TZ).strftime(
+        "%d/%m/%Y %H:%M"
+    )
 
-    forecast_lower = (forecast_text or "").casefold()
+    try:
+        logger.info("ShambaBot inaanza kutafuta taarifa TMA.")
 
-    if "kilosa" in forecast_lower:
+        documents = read_all_tma_sources()
 
-        return {
-            "matched": True,
-            "level": "district",
-            "message": (
-                "Kilosa imetajwa moja kwa moja kwenye taarifa."
-            )
-        }
-
-    if "morogoro" in location_lower:
-
-        if "morogoro" in forecast_lower:
-
+        if not documents:
             return {
-                "matched": True,
-                "level": "regional",
+                "success": False,
                 "message": (
-                    "Morogoro imetajwa kwenye taarifa, "
-                    "lakini utabiri wa Kilosa haujathibitishwa "
-                    "moja kwa moja."
+                    "ShambaBot imeshindwa kupata taarifa "
+                    "zinazosomeka kutoka tovuti za TMA."
                 )
             }
 
-    if "morogoro" in forecast_lower:
+        relevant_documents = select_relevant_documents(
+            documents,
+            query,
+            location
+        )
 
-        return {
-            "matched": False,
-            "level": "regional",
-            "message": (
-                "Taarifa inataja Morogoro, lakini "
-                "haitoi uthibitisho wa eneo mahsusi."
+        combined_text = []
+
+        sources = []
+
+        for document in relevant_documents:
+
+            combined_text.append(
+                "\nCHANZO: " + document["title"]
+                + "\n" + document["text"]
             )
-        }
 
-    return {
-        "matched": False,
-        "level": "unknown",
-        "message": (
-            "Eneo lililoombwa halijapatikana moja kwa moja "
-            "kwenye taarifa iliyosomwa."
-        )
-    }
+            sources.append({
+                "title": document["title"],
+                "url": document["url"],
+                "type": document["type"]
+            })
 
+        forecast_text = "\n\n".join(combined_text)
 
-# =====================================
-# READ TMA FORECAST
-# =====================================
-
-def read_tma_forecast():
-
-    try:
-
-        logger.info(
-            "Opening official TMA forecast page."
-        )
-
-        html = fetch_tma_page(
-            TMA_10DAY_URL
-        )
-
-        lines = extract_tma_text(html)
-
-        if not lines:
-
-            return {
-                "success": False,
-                "message": (
-                    "Ukurasa wa TMA umefunguka lakini "
-                    "hakuna maandishi yanayosomeka."
-                ),
-                "source": TMA_10DAY_URL
-            }
-
-        section = extract_forecast_section(lines)
-
-        if not section:
-
-            return {
-                "success": False,
-                "message": (
-                    "Sehemu ya utabiri wa siku kumi "
-                    "haikupatikana kwenye ukurasa wa TMA."
-                ),
-                "source": TMA_10DAY_URL
-            }
-
-        forecast_text = "\n".join(section)
+        forecast_text = forecast_text[:MAX_TEXT_LENGTH]
 
         start_date, end_date = extract_forecast_dates(
             forecast_text
@@ -394,13 +659,16 @@ def read_tma_forecast():
             end_date
         )
 
-        retrieved_at = datetime.now(TZ).strftime(
-            "%d/%m/%Y %H:%M"
+        location_info = analyze_location(
+            location or "Tanzania",
+            relevant_documents
         )
 
         return {
             "success": True,
-            "source": TMA_10DAY_URL,
+            "location_requested": location or "Tanzania",
+            "location_info": location_info,
+            "sources": sources,
             "retrieved_at": retrieved_at,
             "forecast_text": forecast_text,
             "start_date": (
@@ -414,87 +682,43 @@ def read_tma_forecast():
             "freshness": freshness
         }
 
-    except requests.exceptions.Timeout:
-
-        logger.exception("TMA timeout")
-
-        return {
-            "success": False,
-            "message": (
-                "TMA imechelewa kujibu. Jaribu tena baadaye."
-            ),
-            "source": TMA_10DAY_URL
-        }
-
-    except requests.exceptions.RequestException:
-
-        logger.exception("TMA connection error")
-
-        return {
-            "success": False,
-            "message": (
-                "Imeshindikana kuunganisha na tovuti ya TMA."
-            ),
-            "source": TMA_10DAY_URL
-        }
-
     except Exception:
-
-        logger.exception("TMA processing error")
+        logger.exception("Hitilafu kwenye TMA Agent.")
 
         return {
             "success": False,
             "message": (
-                "Hitilafu imetokea wakati wa kusoma taarifa za TMA."
-            ),
-            "source": TMA_10DAY_URL
+                "Hitilafu imetokea wakati ShambaBot "
+                "inatafuta taarifa kutoka TMA."
+            )
         }
 
 
-# =====================================
+# =====================================================
 # WEATHER FOR FARMER LOCATION
-# =====================================
+# =====================================================
 
 def get_weather_for_location(location, query=None):
 
-    if not location:
-
-        location = "Tanzania"
-
-    result = read_tma_forecast()
-
-    if not result.get("success"):
-
-        return result
-
-    location_info = analyze_location(
-        location,
-        result["forecast_text"]
+    return read_tma_forecast(
+        query=query,
+        location=location
     )
 
-    return {
-        "success": True,
-        "location_requested": location,
-        "location_info": location_info,
-        "source": result["source"],
-        "retrieved_at": result["retrieved_at"],
-        "forecast_text": result["forecast_text"],
-        "start_date": result["start_date"],
-        "end_date": result["end_date"],
-        "freshness": result["freshness"]
-    }
 
-
-# =====================================
+# =====================================================
 # FORMAT WEATHER CONTEXT FOR GEMINI
-# =====================================
+# =====================================================
 
 def format_weather_context(weather):
 
     if not weather or not weather.get("success"):
 
         reason = (
-            weather.get("message", "Taarifa hazijapatikana.")
+            weather.get(
+                "message",
+                "Taarifa za TMA hazijapatikana."
+            )
             if weather else
             "Taarifa za TMA hazijapatikana."
         )
@@ -509,8 +733,13 @@ def format_weather_context(weather):
 
     freshness = weather["freshness"]
 
+    source_list = "\n".join(
+        f"- {source['title']}: {source['url']}"
+        for source in weather["sources"]
+    )
+
     return f"""
-TAARIFA ZILIZOSOMWA KUTOKA TMA
+TAARIFA ZA TMA ZILIZOSOMWA NA SHAMBABOT
 
 Eneo lililoombwa:
 {weather['location_requested']}
@@ -521,36 +750,36 @@ Ulinganifu wa eneo:
 Kiwango cha eneo:
 {location_info['level']}
 
-Tarehe ya kuanza kwa utabiri:
+Tarehe ya mwanzo:
 {weather['start_date']}
 
-Tarehe ya mwisho ya utabiri:
+Tarehe ya mwisho:
 {weather['end_date']}
 
-Uhalali wa tarehe:
+Hali ya muda wa utabiri:
 {freshness['message']}
 
-Inafunika siku zote kumi zijazo:
-{freshness['covers_next_10_days']}
-
-Taarifa iliyosomwa:
-{weather['forecast_text']}
-
-Muda wa kusoma:
+Muda wa kusoma taarifa:
 {weather['retrieved_at']}
 
-Chanzo rasmi:
-{weather['source']}
+VYANZO VILIVYOSOMWA:
+{source_list}
 
-MAELEKEZO KWA SHAMBABOT:
+MAANDISHI YALIYOPATIKANA KUTOKA TMA:
+{weather['forecast_text']}
 
-1. Tumia taarifa zilizosomwa kutoka TMA pekee.
+MAELEKEZO MUHIMU KWA SHAMBABOT:
+
+1. Tumia taarifa zilizopatikana kutoka TMA.
 2. Usibuni mvua, joto, upepo au tarehe.
-3. Kama Kilosa haijatajwa moja kwa moja, usidai kuwa TMA imetoa utabiri mahsusi wa Kilosa.
-4. Eleza wazi kama taarifa ni ya mkoa au kanda.
-5. Kama taarifa imepitwa na wakati, usiitumie kama utabiri wa sasa.
-6. Kama haijafunika siku zote kumi zijazo, eleza hilo.
-7. Usitengeneze utabiri wa kila siku ikiwa TMA haijatoa taarifa hizo.
-8. Toa ushauri wa kilimo unaoendana na taarifa zilizopo.
+3. Usidai Kilosa imetajwa ikiwa jina Kilosa halipo kwenye chanzo.
+4. Tofautisha utabiri wa wilaya, mkoa na kanda.
+5. Taarifa ya kihistoria isiwasilishwe kama utabiri wa sasa.
+6. Usitengeneze utabiri wa kila siku ikiwa TMA haijatoa.
+7. Kama taarifa zinahusu Morogoro kwa ujumla, sema hivyo.
+8. Kama kuna taarifa za maeneo ya karibu, zitaje kama taarifa
+   za eneo hilo, si utabiri wa moja kwa moja wa eneo la mkulima.
 9. Taja chanzo na muda wa taarifa.
+10. Kama taarifa hazitoshi, sema wazi kuwa hazitoshi.
+11. Toa ushauri wa kilimo unaolingana na ushahidi uliopatikana.
 """
