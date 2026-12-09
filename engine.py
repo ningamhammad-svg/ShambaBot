@@ -1,3 +1,4 @@
+
 import os
 import json
 import logging
@@ -10,18 +11,45 @@ from google.genai import types
 from google import genai
 from dotenv import load_dotenv
 
-# TMA direct website reader
-from tma_weather import get_weather_for_location, format_weather_context
-
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
 
-from agriculture import AGRICULTURE_SYSTEM
-from farmer_engine import profile_context, get_farmer, normalize_phone
-from weather_engine import get_tma_weather, format_weather_context
+# =====================================
+# PROJECT MODULES
+# =====================================
+
+from tma_weather import (
+    get_weather_for_location,
+    format_weather_context
+)
+
+from farmer_engine import (
+    profile_context,
+    get_farmer,
+    normalize_phone
+)
+
 from location_engine import location_context
-from tanzania_data import get_tanzania_agri_context, format_tanzania_agri_context
-from market_engine import search_market_prices, format_market_context
+
+from tanzania_data import (
+    get_tanzania_agri_context,
+    format_tanzania_agri_context
+)
+
+from market_engine import (
+    search_market_prices,
+    format_market_context
+)
+
+# agriculture.py inaweza kuwa haipo kwenye project.
+try:
+    from agriculture import AGRICULTURE_SYSTEM
+except ImportError:
+    AGRICULTURE_SYSTEM = """
+    Wewe ni ShambaBot, msaidizi wa kilimo Tanzania.
+    Toa ushauri sahihi, wa vitendo na unaoendana na mazingira
+    ya kilimo cha Tanzania. Usibuni taarifa za kisayansi.
+    """
 
 
 # =====================================
@@ -39,20 +67,26 @@ MODEL = os.getenv(
     "gemini-3.1-flash-lite"
 )
 
-if not API_KEY:
-    logger.error("GEMINI_API_KEY haijapatikana!")
-
 client = genai.Client(
     api_key=API_KEY
 ) if API_KEY else None
+
+if not API_KEY:
+    logger.error("GEMINI_API_KEY haijapatikana!")
 
 
 # =====================================
 # MEMORY DATABASE
 # =====================================
 
-DATABASE = Path(os.getenv("SHAMBABOT_DATA_DIR", ROOT))
-DATABASE.mkdir(parents=True, exist_ok=True)
+DATABASE = Path(
+    os.getenv("SHAMBABOT_DATA_DIR", ROOT)
+)
+
+DATABASE.mkdir(
+    parents=True,
+    exist_ok=True
+)
 
 MEMORY_FILE = DATABASE / "memory.json"
 
@@ -64,19 +98,26 @@ def load_memory():
     with _MEMORY_LOCK:
 
         if not MEMORY_FILE.exists():
-            MEMORY_FILE.write_text("{}", encoding="utf-8")
+            MEMORY_FILE.write_text(
+                "{}",
+                encoding="utf-8"
+            )
 
         try:
-
             data = json.loads(
-                MEMORY_FILE.read_text(encoding="utf-8")
+                MEMORY_FILE.read_text(
+                    encoding="utf-8"
+                )
             )
 
             return data if isinstance(data, dict) else {}
 
         except Exception as error:
 
-            logger.error("Memory loading error: %s", error)
+            logger.error(
+                "Memory loading error: %s",
+                error
+            )
 
             return {}
 
@@ -93,19 +134,26 @@ def save_memory(memory):
 
         try:
 
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
+            with os.fdopen(
+                fd,
+                "w",
+                encoding="utf-8"
+            ) as file:
 
                 json.dump(
                     memory,
-                    f,
+                    file,
                     ensure_ascii=False,
                     indent=2
                 )
 
-                f.flush()
-                os.fsync(f.fileno())
+                file.flush()
+                os.fsync(file.fileno())
 
-            os.replace(tmp, MEMORY_FILE)
+            os.replace(
+                tmp,
+                MEMORY_FILE
+            )
 
         finally:
 
@@ -114,14 +162,13 @@ def save_memory(memory):
 
 
 # =====================================
-# LOCATION HELPER
+# FARMER LOCATION
 # =====================================
 
-def get_farmer_location(farmer_profile, loc_context):
-
-    """
-    Tafuta eneo la mkulima kutoka kwenye profile.
-    """
+def get_farmer_location(
+    farmer_profile,
+    loc_context
+):
 
     if isinstance(farmer_profile, dict):
 
@@ -156,14 +203,13 @@ def get_farmer_location(farmer_profile, loc_context):
 
 
 # =====================================
-# WEATHER QUESTION DETECTOR
+# QUESTION DETECTORS
 # =====================================
 
 def is_weather_question(message):
 
     keywords = [
         "hali ya hewa",
-        "utabiri wa hali ya hewa",
         "utabiri",
         "utabiri wa mvua",
         "mvua lini",
@@ -179,23 +225,73 @@ def is_weather_question(message):
         "ukame",
         "tahadhari ya mvua",
         "kesho",
-        "wiki hii"
+        "wiki hii",
+        "mwelekeo wa mvua",
+        "hali ya anga"
     ]
 
-    message = message.casefold()
+    message = (message or "").casefold()
 
-    return any(word in message for word in keywords)
+    return any(
+        word in message
+        for word in keywords
+    )
+
+
+def is_market_question(message):
+
+    keywords = [
+        "bei",
+        "soko",
+        "yanauzwa",
+        "unauzwa",
+        "shilingi",
+        "gunia",
+        "debe",
+        "kilo",
+        "kg",
+        "bei ya"
+    ]
+
+    message = (message or "").casefold()
+
+    return any(
+        word in message
+        for word in keywords
+    )
+
+
+def is_agriculture_question(message):
+
+    keywords = [
+        "tari",
+        "tosci",
+        "wizara ya kilimo",
+        "ushauri wa kilimo",
+        "mbegu",
+        "mbolea",
+        "magonjwa",
+        "wadudu",
+        "kilimo"
+    ]
+
+    message = (message or "").casefold()
+
+    return any(
+        word in message
+        for word in keywords
+    )
 
 
 # =====================================
-# TMA DIRECT WEBSITE CONNECTION
+# TMA WEATHER AGENT
 # =====================================
 
-def create_tma_weather_context(message, farmer_profile, loc_context):
-
-    """
-    Jaribu kusoma taarifa moja kwa moja kutoka tovuti ya TMA.
-    """
+def create_tma_weather_context(
+    message,
+    farmer_profile,
+    loc_context
+):
 
     location = get_farmer_location(
         farmer_profile,
@@ -203,149 +299,164 @@ def create_tma_weather_context(message, farmer_profile, loc_context):
     )
 
     logger.info(
-        "TMA weather request for location: %s",
+        "TMA Agent searching for: %s",
         location
     )
 
     try:
 
-        weather = get_weather_for_location(location)
-
-        if weather and weather.get("success"):
-
-            forecast = weather.get(
-                "forecast_text",
-                ""
-            )
-
-            source = weather.get(
-                "source",
-                "TMA"
-            )
-
-            retrieved_at = weather.get(
-                "retrieved_at",
-                "Muda haujapatikana"
-            )
-
-            if not forecast:
-
-                raise ValueError(
-                    "TMA haijarudisha maandishi ya utabiri."
-                )
-
-            logger.info(
-                "TMA website data retrieved successfully."
-            )
-
-            return f"""
-TAARIFA ZILIZOSOMWA MOJA KWA MOJA KUTOKA TOVUTI YA TMA
-
-Eneo lililoombwa:
-{location}
-
-Swali la mkulima:
-{message}
-
-Taarifa kutoka TMA:
-{forecast}
-
-Muda ambao mfumo ulisoma ukurasa:
-{retrieved_at}
-
-Chanzo:
-{source}
-
-MAELEKEZO MUHIMU:
-
-1. Tumia taarifa zilizo hapo juu kujibu mkulima.
-2. Tafuta kama eneo la mkulima limetajwa moja kwa moja.
-3. Ikiwa Kilosa haijatajwa lakini Morogoro imetajwa,
-   eleza kuwa taarifa ni ya Morogoro, si lazima iwe ya Kilosa pekee.
-4. Ikiwa taarifa ni ya kanda, usidai ni utabiri wa wilaya.
-5. Usibuni mvua, joto, upepo au tarehe.
-6. Usitengeneze utabiri wa kila siku ikiwa TMA haijatoa taarifa hizo.
-7. Taja chanzo na muda wa taarifa.
-8. Ikiwa taarifa hazitoshi kujibu swali, sema wazi.
-9. Toa ushauri wa kilimo unaoendana na taarifa zilizopo.
-"""
-
-        logger.warning(
-            "TMA direct reader returned no usable forecast."
+        # Tuma eneo na swali la mkulima kwa TMA Agent.
+        weather = get_weather_for_location(
+            location,
+            query=message
         )
 
-        return """
-TAARIFA ZA HALI YA HEWA HAZIJAPATIKANA.
+        if not weather or not weather.get("success"):
 
-Tovuti ya TMA haikurudisha taarifa zinazoweza kusomwa.
+            logger.warning(
+                "TMA data unavailable."
+            )
 
-Usibuni utabiri wa hali ya hewa.
-Mwambie mkulima kuwa taarifa rasmi hazijapatikana kwa sasa.
-"""
+            return format_weather_context(weather)
+
+        logger.info(
+            "TMA data retrieved successfully."
+        )
+
+        # Tumia formatter ya tma_weather.py.
+        return format_weather_context(weather)
 
     except Exception as error:
 
         logger.exception(
-            "TMA direct website reading failed: %s",
+            "TMA Agent error: %s",
             error
         )
 
         return """
-TAARIFA ZA HALI YA HEWA HAZIJAPATIKANA.
+TAARIFA ZA TMA HAZIJAPATIKANA.
 
-Mfumo umeshindwa kusoma taarifa za TMA kwa sasa.
+ShambaBot imeshindwa kusoma taarifa za TMA kwa sasa.
 
-Usibuni utabiri, mvua au viwango vya joto.
-Eleza kwa mkulima kuwa huduma ya taarifa za TMA
-haijapatikana kwa wakati huu.
+Usibuni utabiri wa mvua, joto au hali ya hewa.
+Eleza kuwa huduma ya TMA haikupatikana kwa wakati huu.
 """
 
 
 # =====================================
-# MARKET AND AGRICULTURE CONTEXT
+# MARKET CONTEXT
 # =====================================
 
-def build_market_context(message, farmer_profile):
+def build_market_context(
+    message,
+    farmer_profile
+):
 
     try:
 
-        return format_market_context(
-            search_market_prices(
-                message,
-                farmer_profile
-            )
+        result = search_market_prices(
+            message,
+            farmer_profile
         )
+
+        return format_market_context(result)
 
     except Exception:
 
-        logger.exception("Market engine error")
+        logger.exception(
+            "Market engine error"
+        )
 
-        return "Taarifa za bei za soko hazijapatikana."
+        return (
+            "Taarifa za bei za soko hazijapatikana."
+        )
 
 
-def build_agriculture_context(message, farmer_profile):
+# =====================================
+# TANZANIA AGRICULTURE CONTEXT
+# =====================================
+
+def build_agriculture_context(
+    message,
+    farmer_profile
+):
 
     try:
+
+        result = get_tanzania_agri_context(
+            message,
+            farmer_profile
+        )
 
         return format_tanzania_agri_context(
-            get_tanzania_agri_context(
-                message,
-                farmer_profile
-            )
+            result
         )
 
     except Exception:
 
-        logger.exception("Tanzania agriculture engine error")
+        logger.exception(
+            "Tanzania agriculture engine error"
+        )
 
-        return "Taarifa za taasisi za kilimo hazijapatikana."
+        return (
+            "Taarifa za taasisi za kilimo "
+            "hazijapatikana kwa sasa."
+        )
+
+
+# =====================================
+# CONVERSATION HISTORY
+# =====================================
+
+def get_conversation_history(history):
+
+    conversation = ""
+
+    for item in history[-12:]:
+
+        conversation += (
+            f"{item.get('role', '')}: "
+            f"{item.get('content', '')}\n"
+        )
+
+    return conversation
+
+
+# =====================================
+# SAVE CONVERSATION
+# =====================================
+
+def save_conversation(
+    memory,
+    phone,
+    history,
+    message,
+    answer
+):
+
+    history.append({
+        "role": "Mkulima",
+        "content": message
+    })
+
+    history.append({
+        "role": "ShambaBot",
+        "content": answer
+    })
+
+    memory[phone] = history[-24:]
+
+    save_memory(memory)
 
 
 # =====================================
 # SHAMBABOT AI ENGINE
 # =====================================
 
-def ask_shambabot(phone, message):
+def ask_shambabot(
+    phone,
+    message
+):
 
     phone = normalize_phone(phone)
 
@@ -356,16 +467,16 @@ def ask_shambabot(phone, message):
 
     if not client:
 
-        logger.error(
-            "Gemini client haijaanzishwa. Kagua GEMINI_API_KEY."
-        )
-
         return (
             "Samahani mkulima, huduma yetu ya AI "
             "haipatikani kwa sasa. Tafadhali jaribu tena."
         )
 
     try:
+
+        # ---------------------------------
+        # MEMORY
+        # ---------------------------------
 
         memory = load_memory()
 
@@ -374,14 +485,13 @@ def ask_shambabot(phone, message):
 
         history = memory[phone]
 
-        conversation = ""
+        conversation = get_conversation_history(
+            history
+        )
 
-        for item in history[-12:]:
-
-            conversation += (
-                f"{item['role']}: "
-                f"{item['content']}\n"
-            )
+        # ---------------------------------
+        # FARMER PROFILE
+        # ---------------------------------
 
         farmer_info = profile_context(phone)
 
@@ -389,69 +499,43 @@ def ask_shambabot(phone, message):
 
         loc_context = location_context(phone)
 
-        lower_message = message.casefold()
-
         # ---------------------------------
-        # DETECT QUESTION TYPES
+        # INITIAL CONTEXTS
         # ---------------------------------
-
-        weather_terms = (
-            "hali ya hewa",
-            "utabiri",
-            "mvua",
-            "kupanda wiki",
-            "siku saba",
-            "siku 7",
-            "siku kumi",
-            "siku 10",
-            "joto",
-            "ukame",
-            "tahadhari ya mvua",
-            "kesho",
-            "wiki hii"
-        )
-
-        market_terms = (
-            "bei",
-            "soko",
-            "yanauzwa",
-            "unauzwa",
-            "shilingi",
-            "gunia",
-            "debe",
-            "kilo",
-            "kg"
-        )
-
-        agri_terms = (
-            "tari",
-            "tosci",
-            "wizara ya kilimo",
-            "ushauri wa kilimo",
-            "mbegu",
-            "mbolea",
-            "magonjwa",
-            "wadudu",
-            "kilimo"
-        )
 
         weather_context = (
-            "Hakuna ombi la hali ya hewa katika ujumbe huu."
+            "Hakuna ombi la hali ya hewa."
         )
 
         market_context = (
-            "Hakuna ombi la bei za soko katika ujumbe huu."
+            "Hakuna ombi la bei za soko."
         )
 
         agri_context = (
-            "Hakuna utafutaji maalumu wa data za taasisi."
+            "Hakuna ombi maalumu la data za taasisi."
+        )
+
+        weather_requested = is_weather_question(
+            message
+        )
+
+        market_requested = is_market_question(
+            message
+        )
+
+        agriculture_requested = is_agriculture_question(
+            message
         )
 
         # ---------------------------------
-        # TMA WEATHER
+        # TMA WEATHER AGENT
         # ---------------------------------
 
-        if is_weather_question(message):
+        if weather_requested:
+
+            logger.info(
+                "Weather question detected."
+            )
 
             weather_context = create_tma_weather_context(
                 message,
@@ -460,10 +544,14 @@ def ask_shambabot(phone, message):
             )
 
         # ---------------------------------
-        # MARKET PRICES
+        # MARKET ENGINE
         # ---------------------------------
 
-        if any(term in lower_message for term in market_terms):
+        if market_requested:
+
+            logger.info(
+                "Market question detected."
+            )
 
             market_context = build_market_context(
                 message,
@@ -474,7 +562,11 @@ def ask_shambabot(phone, message):
         # TANZANIA AGRICULTURE DATA
         # ---------------------------------
 
-        if any(term in lower_message for term in agri_terms):
+        if agriculture_requested:
+
+            logger.info(
+                "Agriculture question detected."
+            )
 
             agri_context = build_agriculture_context(
                 message,
@@ -488,76 +580,127 @@ def ask_shambabot(phone, message):
         prompt = f"""
 {AGRICULTURE_SYSTEM}
 
-MAELEZO YA MKULIMA:
+
+WEWE NI SHAMBABOT
+
+Wewe ni msaidizi wa kilimo Tanzania.
+Unawasaidia wakulima kupata taarifa sahihi,
+ushauri wa kilimo na kuelewa taarifa za taasisi.
+
+
+TAARIFA ZA MKULIMA:
+
 {farmer_info}
 
-TAARIFA ZA ENEO LA MKULIMA:
+
+TAARIFA ZA ENEO:
+
 {loc_context}
 
-TAARIFA ZA HALI YA HEWA (TMA):
+
+TAARIFA ZA HALI YA HEWA KUTOKA TMA:
+
 {weather_context}
 
-DATA ZA TAASISI ZA KILIMO TANZANIA:
+
+TAARIFA ZA TAASISI ZA KILIMO TANZANIA:
+
 {agri_context}
 
-BEI ZA MASOKO:
+
+TAARIFA ZA BEI ZA MASOKO:
+
 {market_context}
 
-MAELEKEZO YA ZIADA:
 
-- Wewe ni ShambaBot, msaidizi wa kilimo Tanzania.
-- Jibu kwa lugha ambayo mkulima ametumia.
-- Tumia Kiswahili fasaha pale mkulima anapotumia Kiswahili.
-- Toa majibu yenye manufaa na yanayotekelezeka.
-- Uliza maswali ya ziada pale taarifa hazijakamilika.
-- Usibuni taarifa za kisayansi au dawa za mimea.
+MAELEKEZO YA JUMLA:
 
-KANUNI ZA HALI YA HEWA:
+1. Jibu kwa lugha ambayo mkulima ametumia.
+2. Tumia Kiswahili rahisi na fasaha.
+3. Toa majibu yenye manufaa na yanayotekelezeka.
+4. Tumia taarifa za mkulima zilizopo kwenye profile.
+5. Uliza swali la ziada pale taarifa muhimu zinapokosekana.
+6. Usibuni taarifa za kisayansi.
+7. Usidai kuwa umetumia chanzo ambacho hakipo kwenye data.
 
-- Kwa maswali ya hali ya hewa, tumia taarifa za TMA
-  zilizoambatanishwa kwenye prompt hii.
-- Usibuni mvua, joto, upepo au utabiri.
-- Ikiwa taarifa za TMA hazijapatikana, sema wazi.
-- Usitumie maarifa ya jumla ya AI kama utabiri halisi.
-- Usichukulie utabiri wa mkoa/kanda kuwa utabiri wa kijiji.
-- Taja chanzo na muda wa taarifa pale zinapopatikana.
-- Tofautisha utabiri wa siku kumi na taarifa za msimu.
-- Usitoe uamuzi wa kupanda wiki hii bila taarifa zinazohitajika.
+
+KANUNI ZA TMA NA HALI YA HEWA:
+
+1. Kwa swali la hali ya hewa, tumia taarifa za TMA
+   zilizoambatanishwa hapo juu.
+
+2. Soma taarifa zote zilizopatikana, si sentensi moja tu.
+
+3. Zingatia kama taarifa ni ya siku 10, mwezi,
+   msimu au taarifa ya kilimo.
+
+4. Tofautisha utabiri wa wilaya, mkoa na kanda.
+
+5. Kama Kilosa haijatajwa moja kwa moja,
+   usidai kuwa TMA imetoa utabiri mahsusi wa Kilosa.
+
+6. Kama Morogoro imetajwa, eleza sehemu au ukanda
+   wa Morogoro uliotajwa ikiwa chanzo kinaeleza.
+
+7. Kama taarifa ni ya zamani, itaje kama taarifa
+   ya kihistoria, si utabiri wa sasa.
+
+8. Usibuni mvua, joto, upepo wala tarehe.
+
+9. Usitengeneze utabiri wa kila siku kama TMA
+   haijatoa utabiri huo.
+
+10. Taja chanzo na muda wa kusoma taarifa.
+
+11. Ikiwa taarifa hazitoshi kujibu swali,
+    eleza wazi badala ya kukisia.
+
+12. Usijibu kuwa TMA haina taarifa kabla ya
+    kuchunguza maandishi yote yaliyoambatanishwa.
+
 
 KANUNI ZA BEI:
 
-- Kwa bei, tumia rekodi za Market Engine pekee.
-- Kama rekodi hazipo, sema bei haijapatikana.
-- Usibuni bei za mazao.
+1. Tumia rekodi za Market Engine pekee.
+2. Kama rekodi hazipo, sema bei haijapatikana.
+3. Usibuni bei za mazao.
+4. Taja tarehe na chanzo ikiwa vinapatikana.
+
 
 KANUNI ZA TAASISI:
 
-- Usidai kuwa taarifa imetoka TARI, Wizara, TOSCI au SUA
-  isipokuwa imepatikana kwenye data iliyounganishwa.
+Usidai kuwa taarifa imetoka TARI, TOSCI,
+Wizara ya Kilimo au SUA isipokuwa imepatikana
+kwenye data iliyounganishwa.
+
 
 KANUNI ZA ENEO:
 
-- Tofautisha taarifa ya mkulima, GPS, mkoa na wilaya.
-- Usibuni reverse-geocoding.
+1. Tofautisha kijiji, kata, wilaya na mkoa.
+2. Usibuni GPS au reverse-geocoding.
+3. Usichukulie taarifa ya mkoa kuwa ya kijiji.
 
-KANUNI NYINGINE:
 
-- Toa tahadhari kuhusu matumizi salama ya viuatilifu.
-- Usijibu nje ya mada bila sababu.
-
-MAZUNGUMZO YALIYOPITA:
+HISTORIA YA MAZUNGUMZO:
 
 {conversation}
+
 
 UJUMBE MPYA WA MKULIMA:
 
 {message}
 
-Jibu ujumbe huu kwa kuzingatia historia ya mazungumzo.
+
+Jibu ujumbe mpya kwa kuzingatia taarifa zote
+zilizopo kwenye mfumo.
 """
 
+        # ---------------------------------
+        # GEMINI REQUEST
+        # ---------------------------------
+
         logger.info(
-            "Sending request to Gemini model: %s",
+            "Sending request to Gemini: %s",
             MODEL
         )
 
@@ -566,13 +709,11 @@ Jibu ujumbe huu kwa kuzingatia historia ya mazungumzo.
             contents=prompt
         )
 
-        answer = (response.text or "").strip()
+        answer = (
+            response.text or ""
+        ).strip()
 
         if not answer:
-
-            logger.warning(
-                "Gemini returned empty response."
-            )
 
             return (
                 "Samahani mkulima, sijapata jibu kwa sasa. "
@@ -580,29 +721,19 @@ Jibu ujumbe huu kwa kuzingatia historia ya mazungumzo.
             )
 
         # ---------------------------------
-        # SAVE FARMER MESSAGE
+        # SAVE MEMORY
         # ---------------------------------
 
-        history.append({
-            "role": "Mkulima",
-            "content": message
-        })
-
-        # ---------------------------------
-        # SAVE AI RESPONSE
-        # ---------------------------------
-
-        history.append({
-            "role": "ShambaBot",
-            "content": answer
-        })
-
-        memory[phone] = history[-24:]
-
-        save_memory(memory)
+        save_conversation(
+            memory,
+            phone,
+            history,
+            message,
+            answer
+        )
 
         logger.info(
-            "Gemini response generated successfully."
+            "ShambaBot response generated successfully."
         )
 
         return answer
@@ -610,7 +741,7 @@ Jibu ujumbe huu kwa kuzingatia historia ya mazungumzo.
     except Exception:
 
         logger.exception(
-            "SHAMBABOT GEMINI ERROR"
+            "SHAMBABOT ENGINE ERROR"
         )
 
         return (
@@ -674,35 +805,33 @@ def ask_shambabot_with_image(
 
         history = memory[phone]
 
-        conversation = ""
-
-        for item in history[-12:]:
-
-            conversation += (
-                f"{item['role']}: "
-                f"{item['content']}\n"
-            )
+        conversation = get_conversation_history(
+            history
+        )
 
         farmer_info = profile_context(phone)
-
-        farmer_profile = get_farmer(phone)
 
         loc_context = location_context(phone)
 
         prompt = f"""
 {AGRICULTURE_SYSTEM}
 
-MAELEZO YA MKULIMA:
+
+WEWE NI SHAMBABOT, MSAIDIZI WA KILIMO TANZANIA.
+
+
+TAARIFA ZA MKULIMA:
 
 {farmer_info}
+
 
 TAARIFA ZA ENEO:
 
 {loc_context}
 
-WEWE NI SHAMBABOT, MSAIDIZI WA KILIMO WA KIDIJITALI.
 
 MKULIMA AMETUMA PICHA YA ZAO LAKE.
+
 
 MAELEKEZO:
 
@@ -714,16 +843,20 @@ MAELEKEZO:
 6. Usibuni majibu kama huna uhakika.
 7. Usipendekeze dawa bila ushahidi wa kutosha.
 8. Uliza maswali ya ziada inapohitajika.
+9. Tumia Kiswahili rahisi na fasaha.
+
 
 HISTORIA YA MAZUNGUMZO:
 
 {conversation}
 
+
 UJUMBE WA MKULIMA:
 
 {message if message else "Tafadhali chunguza picha hii."}
 
-Jibu kwa Kiswahili rahisi na fasaha.
+
+Toa uchambuzi wenye tahadhari na usahihi.
 """
 
         image_part = types.Part.from_bytes(
@@ -739,28 +872,24 @@ Jibu kwa Kiswahili rahisi na fasaha.
             ]
         )
 
-        answer = (response.text or "").strip()
+        answer = (
+            response.text or ""
+        ).strip()
 
         if not answer:
 
             return (
                 "Samahani, sijaweza kuchambua picha. "
-                "Jaribu tena."
+                "Tafadhali jaribu tena."
             )
 
-        history.append({
-            "role": "Mkulima",
-            "content": message or "[Picha ya zao]"
-        })
-
-        history.append({
-            "role": "ShambaBot",
-            "content": answer
-        })
-
-        memory[phone] = history[-24:]
-
-        save_memory(memory)
+        save_conversation(
+            memory,
+            phone,
+            history,
+            message or "[Picha ya zao]",
+            answer
+        )
 
         return answer
 
@@ -773,5 +902,5 @@ Jibu kwa Kiswahili rahisi na fasaha.
         return (
             "Samahani mkulima, nimepata changamoto "
             "wakati wa kuchambua picha yako. "
-            "Jaribu tena."
+            "Tafadhali jaribu tena."
         )
